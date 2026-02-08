@@ -1,6 +1,9 @@
 # Output directory
 output/
 
+# Claude settings
+.claude/
+
 # Password files
 *.csv
 passwords.csv

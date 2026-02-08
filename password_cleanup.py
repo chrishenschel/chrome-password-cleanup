@@ -252,6 +252,272 @@ def is_url_reachable(url: str, timeout: int = 10) -> bool:
         return False
 
 
+# Common weak passwords
+COMMON_WEAK_PASSWORDS = {
+    'password', 'password1', 'password123', '123456', '12345678', '123456789',
+    'qwerty', 'abc123', 'monkey', 'master', 'dragon', 'letmein', 'login',
+    'admin', 'welcome', 'shadow', 'sunshine', 'princess', 'football', 'baseball',
+    'iloveyou', 'trustno1', 'superman', 'batman', 'passw0rd', 'qwerty123',
+}
+
+
+def analyze_password_strength(password: str) -> dict:
+    """Analyze password strength and return metrics."""
+    length = len(password)
+    has_upper = bool(re.search(r'[A-Z]', password))
+    has_lower = bool(re.search(r'[a-z]', password))
+    has_digit = bool(re.search(r'\d', password))
+    has_special = bool(re.search(r'[!@#$%^&*(),.?":{}|<>_\-+=\[\]\\;\'`~]', password))
+
+    # Calculate strength category
+    variety = sum([has_upper, has_lower, has_digit, has_special])
+
+    if length < 6:
+        strength = 'very_weak'
+    elif length < 8:
+        strength = 'weak'
+    elif length < 12 and variety < 3:
+        strength = 'medium'
+    elif length >= 12 and variety >= 3:
+        strength = 'strong'
+    else:
+        strength = 'medium'
+
+    return {
+        'length': length,
+        'has_upper': has_upper,
+        'has_lower': has_lower,
+        'has_digit': has_digit,
+        'has_special': has_special,
+        'variety': variety,
+        'strength': strength,
+    }
+
+
+def generate_statistics(all_passwords: list, output_dir: str, logger: Logger):
+    """Generate comprehensive password statistics."""
+
+    stats_file = os.path.join(output_dir, 'stats.txt')
+
+    # Collect data
+    passwords_by_value: dict[str, list] = {}  # password -> list of (domain, username)
+    usernames_count: dict[str, int] = {}
+    email_domains: dict[str, int] = {}
+    password_lengths: list[int] = []
+    strength_counts = {'very_weak': 0, 'weak': 0, 'medium': 0, 'strong': 0}
+    char_variety = {'upper': 0, 'lower': 0, 'digit': 0, 'special': 0}
+
+    security_issues = {
+        'password_equals_username': [],
+        'very_short': [],  # < 6 chars
+        'common_weak': [],
+        'duplicates': [],  # same site + username + password
+    }
+
+    seen_entries: dict[str, list] = {}  # (domain, username, password) -> rows
+
+    for row in all_passwords:
+        url = row.get('url', '')
+        username = row.get('username', '')
+        password = row.get('password', '')
+        domain = extract_domain(url) or url
+
+        if not password:
+            continue
+
+        # Password reuse tracking
+        if password not in passwords_by_value:
+            passwords_by_value[password] = []
+        passwords_by_value[password].append((domain, username))
+
+        # Username counting
+        if username:
+            usernames_count[username] = usernames_count.get(username, 0) + 1
+            # Email domain extraction
+            if '@' in username:
+                email_domain = username.split('@')[1].lower()
+                email_domains[email_domain] = email_domains.get(email_domain, 0) + 1
+
+        # Password strength analysis
+        strength_info = analyze_password_strength(password)
+        password_lengths.append(strength_info['length'])
+        strength_counts[strength_info['strength']] += 1
+        if strength_info['has_upper']:
+            char_variety['upper'] += 1
+        if strength_info['has_lower']:
+            char_variety['lower'] += 1
+        if strength_info['has_digit']:
+            char_variety['digit'] += 1
+        if strength_info['has_special']:
+            char_variety['special'] += 1
+
+        # Security issues
+        if password.lower() == username.lower() and username:
+            security_issues['password_equals_username'].append((domain, username))
+
+        if len(password) < 6:
+            security_issues['very_short'].append((domain, username, password))
+
+        if password.lower() in COMMON_WEAK_PASSWORDS:
+            security_issues['common_weak'].append((domain, username, password))
+
+        # Duplicate detection
+        entry_key = f"{domain}|{username}|{password}"
+        if entry_key not in seen_entries:
+            seen_entries[entry_key] = []
+        seen_entries[entry_key].append(row)
+
+    # Find duplicates
+    for key, entries in seen_entries.items():
+        if len(entries) > 1:
+            parts = key.split('|')
+            security_issues['duplicates'].append({
+                'domain': parts[0],
+                'username': parts[1],
+                'count': len(entries)
+            })
+
+    # Password reuse (used on multiple sites)
+    reused_passwords = {pw: sites for pw, sites in passwords_by_value.items()
+                        if len(set(s[0] for s in sites)) > 1}  # Different domains
+
+    # Write stats file
+    with open(stats_file, 'w', encoding='utf-8') as f:
+        f.write("=" * 60 + "\n")
+        f.write("PASSWORD STATISTICS REPORT\n")
+        f.write("=" * 60 + "\n\n")
+
+        f.write("SCOPE\n")
+        f.write("-" * 40 + "\n")
+        f.write("This report analyzes passwords from:\n")
+        f.write("  - Valid passwords (pws.csv)\n")
+        f.write("  - Migrated passwords (migrated_pws.csv)\n")
+        f.write("\n")
+        f.write("Excluded from analysis:\n")
+        f.write("  - Filtered passwords\n")
+        f.write("  - Local/LAN passwords\n")
+        f.write("  - Special URLs (android://, etc.)\n")
+        f.write("  - Dead URLs\n")
+        f.write("  - Duplicate entries (moved to duplicates.csv)\n")
+        f.write("\n")
+
+        # General stats
+        f.write("GENERAL STATISTICS\n")
+        f.write("-" * 40 + "\n")
+        f.write(f"Total entries analyzed: {len(all_passwords)}\n")
+        f.write(f"Unique passwords: {len(passwords_by_value)}\n")
+        f.write(f"Unique usernames: {len(usernames_count)}\n")
+        f.write(f"Average password length: {sum(password_lengths)/len(password_lengths):.1f}\n" if password_lengths else "")
+        f.write("\n")
+
+        # Password strength distribution
+        f.write("PASSWORD STRENGTH DISTRIBUTION\n")
+        f.write("-" * 40 + "\n")
+        total = sum(strength_counts.values()) or 1
+        f.write(f"Very Weak (<6 chars):  {strength_counts['very_weak']:4d} ({strength_counts['very_weak']/total*100:.1f}%)\n")
+        f.write(f"Weak (6-7 chars):      {strength_counts['weak']:4d} ({strength_counts['weak']/total*100:.1f}%)\n")
+        f.write(f"Medium (8-11 chars):   {strength_counts['medium']:4d} ({strength_counts['medium']/total*100:.1f}%)\n")
+        f.write(f"Strong (12+ chars):    {strength_counts['strong']:4d} ({strength_counts['strong']/total*100:.1f}%)\n")
+        f.write("\n")
+
+        # Character variety
+        f.write("CHARACTER VARIETY (passwords containing)\n")
+        f.write("-" * 40 + "\n")
+        f.write(f"Uppercase letters: {char_variety['upper']:4d} ({char_variety['upper']/total*100:.1f}%)\n")
+        f.write(f"Lowercase letters: {char_variety['lower']:4d} ({char_variety['lower']/total*100:.1f}%)\n")
+        f.write(f"Digits:            {char_variety['digit']:4d} ({char_variety['digit']/total*100:.1f}%)\n")
+        f.write(f"Special chars:     {char_variety['special']:4d} ({char_variety['special']/total*100:.1f}%)\n")
+        f.write("\n")
+
+        # Password reuse
+        f.write("PASSWORD REUSE (same password on multiple sites)\n")
+        f.write("-" * 40 + "\n")
+        f.write(f"Passwords reused across sites: {len(reused_passwords)}\n\n")
+
+        if reused_passwords:
+            # Sort by number of sites
+            sorted_reused = sorted(reused_passwords.items(), key=lambda x: len(set(s[0] for s in x[1])), reverse=True)[:10]
+            f.write("Top 10 most reused passwords:\n")
+            for i, (pw, sites) in enumerate(sorted_reused, 1):
+                unique_domains = set(s[0] for s in sites)
+                masked_pw = pw[:2] + '*' * (len(pw) - 4) + pw[-2:] if len(pw) > 4 else '****'
+                f.write(f"  {i}. {masked_pw} - used on {len(unique_domains)} sites:\n")
+                for domain in list(unique_domains)[:5]:
+                    f.write(f"      - {domain}\n")
+                if len(unique_domains) > 5:
+                    f.write(f"      ... and {len(unique_domains) - 5} more\n")
+            f.write("\n")
+
+        # Username statistics
+        f.write("USERNAME STATISTICS\n")
+        f.write("-" * 40 + "\n")
+        sorted_usernames = sorted(usernames_count.items(), key=lambda x: x[1], reverse=True)[:10]
+        f.write("Top 10 most used usernames:\n")
+        for username, count in sorted_usernames:
+            f.write(f"  {count:4d}x  {username}\n")
+        f.write("\n")
+
+        # Email domain distribution
+        if email_domains:
+            f.write("EMAIL DOMAIN DISTRIBUTION\n")
+            f.write("-" * 40 + "\n")
+            sorted_domains = sorted(email_domains.items(), key=lambda x: x[1], reverse=True)[:10]
+            for domain, count in sorted_domains:
+                f.write(f"  {count:4d}x  @{domain}\n")
+            f.write("\n")
+
+        # Security concerns
+        f.write("=" * 60 + "\n")
+        f.write("SECURITY CONCERNS\n")
+        f.write("=" * 60 + "\n\n")
+
+        # Password equals username
+        f.write(f"Password equals username: {len(security_issues['password_equals_username'])}\n")
+        if security_issues['password_equals_username']:
+            for domain, username in security_issues['password_equals_username'][:10]:
+                f.write(f"  - {domain} ({username})\n")
+            if len(security_issues['password_equals_username']) > 10:
+                f.write(f"  ... and {len(security_issues['password_equals_username']) - 10} more\n")
+        f.write("\n")
+
+        # Very short passwords
+        f.write(f"Very short passwords (<6 chars): {len(security_issues['very_short'])}\n")
+        if security_issues['very_short']:
+            for domain, username, pw in security_issues['very_short'][:10]:
+                f.write(f"  - {domain} ({username})\n")
+            if len(security_issues['very_short']) > 10:
+                f.write(f"  ... and {len(security_issues['very_short']) - 10} more\n")
+        f.write("\n")
+
+        # Common weak passwords
+        f.write(f"Common weak passwords: {len(security_issues['common_weak'])}\n")
+        if security_issues['common_weak']:
+            for domain, username, pw in security_issues['common_weak'][:10]:
+                f.write(f"  - {domain} ({username}): {pw}\n")
+            if len(security_issues['common_weak']) > 10:
+                f.write(f"  ... and {len(security_issues['common_weak']) - 10} more\n")
+        f.write("\n")
+
+        # Duplicates
+        f.write(f"Duplicate entries (same site + username + password): {len(security_issues['duplicates'])}\n")
+        if security_issues['duplicates']:
+            for dup in security_issues['duplicates'][:10]:
+                f.write(f"  - {dup['domain']} ({dup['username']}): {dup['count']} copies\n")
+            if len(security_issues['duplicates']) > 10:
+                f.write(f"  ... and {len(security_issues['duplicates']) - 10} more\n")
+        f.write("\n")
+
+    logger.log(f"\nWrote statistics to {stats_file}")
+
+    # Print summary to console
+    logger.log("\nSecurity Summary:")
+    logger.log(f"  Reused passwords:        {len(reused_passwords)}")
+    logger.log(f"  Password = username:     {len(security_issues['password_equals_username'])}")
+    logger.log(f"  Very short (<6):         {len(security_issues['very_short'])}")
+    logger.log(f"  Common weak passwords:   {len(security_issues['common_weak'])}")
+    logger.log(f"  Duplicate entries:       {len(security_issues['duplicates'])}")
+
+
 def load_filters(filter_file: str) -> list[str]:
     """Load filter patterns from file."""
     if not os.path.exists(filter_file):
@@ -439,6 +705,36 @@ def process_passwords(input_file: str, output_dir: str, timeout: int = 10, threa
         else:
             dead_passwords.append(row)
 
+    # Deduplicate passwords (same domain + username + password)
+    def deduplicate(passwords: list) -> tuple[list, list]:
+        """Remove duplicates, return (unique, duplicates)."""
+        seen = set()
+        unique = []
+        duplicates = []
+
+        for row in passwords:
+            url = row.get('url', '')
+            domain = extract_domain(url) or url
+            username = row.get('username', '')
+            password = row.get('password', '')
+            key = f"{domain}|{username}|{password}"
+
+            if key in seen:
+                duplicates.append(row)
+            else:
+                seen.add(key)
+                unique.append(row)
+
+        return unique, duplicates
+
+    # Deduplicate reachable and migrated passwords
+    reachable_passwords, reachable_dupes = deduplicate(reachable_passwords)
+    migrated_passwords, migrated_dupes = deduplicate(migrated_passwords)
+    duplicate_passwords = reachable_dupes + migrated_dupes
+
+    if duplicate_passwords:
+        logger.log(f"Found {len(duplicate_passwords)} duplicate entries")
+
     # Write output files
     def write_csv(filename: str, data: list):
         filepath = os.path.join(output_dir, filename)
@@ -454,7 +750,24 @@ def process_passwords(input_file: str, output_dir: str, timeout: int = 10, threa
     write_csv('special_urls.csv', special_passwords)
     write_csv('migrated_pws.csv', migrated_passwords)
     write_csv('dead_urls.csv', dead_passwords)
+    write_csv('duplicates.csv', duplicate_passwords)
     write_csv('pws.csv', reachable_passwords)
+
+    # Write dead domains to a text file for reuse as filter
+    dead_domains = set()
+    for row in dead_passwords:
+        url = row.get('url', '')
+        domain = extract_domain(url)
+        if domain:
+            # Get base domain for filtering
+            base = get_base_domain(domain) or domain
+            dead_domains.add(base)
+
+    dead_domains_file = os.path.join(output_dir, 'deadurls.txt')
+    with open(dead_domains_file, 'w', encoding='utf-8') as f:
+        for domain in sorted(dead_domains):
+            f.write(domain + '\n')
+    logger.log(f"Wrote {len(dead_domains)} dead domains to {dead_domains_file}")
 
     logger.log("\nSummary:")
     if filters:
@@ -463,8 +776,13 @@ def process_passwords(input_file: str, output_dir: str, timeout: int = 10, threa
     logger.log(f"  Special URLs:        {len(special_passwords)}")
     logger.log(f"  Migrated:            {len(migrated_passwords)}")
     logger.log(f"  Dead URLs:           {len(dead_passwords)}")
+    logger.log(f"  Duplicates:          {len(duplicate_passwords)}")
     logger.log(f"  Valid passwords:     {len(reachable_passwords)}")
     logger.log(f"  Domains checked:     {len(domain_reachability)}")
+
+    # Generate statistics from valid and migrated passwords only
+    analyzed_passwords = reachable_passwords + migrated_passwords
+    generate_statistics(analyzed_passwords, output_dir, logger)
 
 
 def main():

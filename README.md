@@ -69,13 +69,15 @@ All output files are created in the output directory (default: `output/`):
 
 | File | Description |
 |------|-------------|
-| `pws.csv` | Valid passwords with reachable URLs |
+| `pws.csv` | Valid passwords with reachable URLs (deduplicated) |
+| `duplicates.csv` | Duplicate entries (same site + username + password) |
 | `migrated_pws.csv` | Passwords with URLs migrated to new domains (note column contains original domain) |
 | `dead_urls.csv` | Passwords with unreachable URLs |
 | `local_pws.csv` | Passwords for local/LAN addresses |
 | `special_urls.csv` | Passwords with special URL schemes (android://, etc.) |
 | `filtered.csv` | Passwords matching filter patterns |
 | `log.txt` | Complete log of all operations |
+| `stats.txt` | Password statistics and security report |
 
 ## Filter File Format
 
@@ -128,6 +130,37 @@ These URL schemes are categorized separately (not checked for reachability):
 - `ios://`
 - `app://`
 - `chrome://`
+
+## Statistics Report
+
+The script generates a comprehensive `stats.txt` report including:
+
+**General Statistics**
+- Total entries, unique passwords, unique usernames
+- Average password length
+
+**Password Strength Distribution**
+- Very Weak (<6 chars)
+- Weak (6-7 chars)
+- Medium (8-11 chars)
+- Strong (12+ chars)
+
+**Character Variety**
+- Passwords containing uppercase, lowercase, digits, special chars
+
+**Password Reuse**
+- Passwords used on multiple sites
+- Top 10 most reused passwords with affected sites
+
+**Username Statistics**
+- Most used usernames/emails
+- Email domain distribution (@gmail.com, @outlook.com, etc.)
+
+**Security Concerns**
+- Password equals username
+- Very short passwords (<6 chars)
+- Common weak passwords (password, 123456, admin, etc.)
+- Duplicate entries (same site + username + password)
 
 ## Performance
 
